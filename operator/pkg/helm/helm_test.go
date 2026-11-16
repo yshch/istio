@@ -103,6 +103,13 @@ func renderWithOptions(releaseName, namespace, directory string, iop values.Map,
 func TestRender(t *testing.T) {
 	cases := []testCase{
 		{
+			desc:        "ztunnel-workload-trust-bundle",
+			releaseName: "ztunnel",
+			namespace:   "kube-system",
+			chartName:   "ztunnel",
+			diffSelect:  "DaemonSet:*:ztunnel",
+		},
+		{
 			desc:        "gateway-deployment",
 			releaseName: "istio-ingress",
 			namespace:   "istio-ingress",

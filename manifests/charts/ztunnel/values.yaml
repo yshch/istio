@@ -72,6 +72,10 @@ _internal_defaults_do_not_set:
   peerCaCrl:
     enabled: false
 
+  # Requires a ztunnel image that supports workload trust bundles.
+  workloadTrustBundle:
+    enabled: false
+
   # List of secret names to add to the service account as image pull secrets
   imagePullSecrets: []
 

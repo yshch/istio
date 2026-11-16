@@ -1,0 +1,4 @@
+spec:
+  values:
+    workloadTrustBundle:
+      enabled: true

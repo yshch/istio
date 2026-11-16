@@ -71,7 +71,7 @@ func insertData(cm *v1.ConfigMap, data map[string]string) bool {
 	}
 	needsUpdate := false
 	for k, v := range data {
-		if cm.Data[k] != v {
+		if value, found := cm.Data[k]; !found || value != v {
 			needsUpdate = true
 		}
 		cm.Data[k] = v
@@ -92,7 +92,11 @@ func updateDataInConfigMap(c kclient.Client[*v1.ConfigMap], cm *v1.ConfigMap, da
 		return nil
 	}
 	if _, err := c.Update(newCm); err != nil {
-		return fmt.Errorf("error when updating configmap %v: %v", cm.Name, err)
+		if errors.IsForbidden(err) {
+			log.Infof("skip updating ConfigMap %v/%v as we do not have permissions to do so", cm.Namespace, cm.Name)
+			return nil
+		}
+		return fmt.Errorf("error when updating configmap %v: %w", cm.Name, err)
 	}
 	return nil
 }

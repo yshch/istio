@@ -210,6 +210,21 @@ func TestInsertDataToConfigMap(t *testing.T) {
 			expectedErr: "",
 			clientMod:   createConfigMapNamespaceForbidden,
 		},
+		{
+			name:              "updating: namespace is forbidden",
+			existingConfigMap: createConfigMap(constants.KubeSystemNamespace, configMapName, map[string]string{}),
+			caBundle:          caBundle,
+			meta:              metav1.ObjectMeta{Namespace: constants.KubeSystemNamespace, Name: configMapName},
+			expectedActions: []ktesting.Action{
+				ktesting.NewUpdateAction(gvr, constants.KubeSystemNamespace, createConfigMap(constants.KubeSystemNamespace, configMapName, testData)),
+			},
+			expectedErr: "",
+			clientMod: func(client *fake.Clientset) {
+				client.PrependReactor("update", "configmaps", func(action ktesting.Action) (bool, runtime.Object, error) {
+					return true, &v1.ConfigMap{}, errors.NewForbidden(v1.Resource("configmaps"), configMapName, fmt.Errorf("namespace is forbidden"))
+				})
+			},
+		},
 	}
 
 	for _, tc := range testCases {

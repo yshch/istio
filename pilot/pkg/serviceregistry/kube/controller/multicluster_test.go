@@ -17,6 +17,9 @@ package controller
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -36,6 +39,7 @@ import (
 	"istio.io/istio/pilot/pkg/serviceregistry"
 	"istio.io/istio/pilot/pkg/serviceregistry/aggregate"
 	"istio.io/istio/pilot/pkg/serviceregistry/provider"
+	"istio.io/istio/pilot/pkg/trustbundle"
 	"istio.io/istio/pkg/cluster"
 	"istio.io/istio/pkg/config/mesh/meshwatcher"
 	"istio.io/istio/pkg/kube"
@@ -44,6 +48,7 @@ import (
 	"istio.io/istio/pkg/kube/mcs"
 	"istio.io/istio/pkg/kube/multicluster"
 	"istio.io/istio/pkg/test"
+	"istio.io/istio/pkg/test/env"
 	"istio.io/istio/pkg/test/util/assert"
 	"istio.io/istio/pkg/test/util/retry"
 	"istio.io/istio/tests/util/leak"
@@ -538,4 +543,66 @@ func Test_KubeSecretController_ExternalIstiod_MultipleClusters(t *testing.T) {
 
 	// Test - Verify that the remote controller has been removed.
 	verifyControllers(t, mc, 1, "delete remote controller 2")
+}
+
+func TestWorkloadTrustBundleWithoutCADistribution(t *testing.T) {
+	client := kube.NewFakeClient(&v1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "workloads"}})
+	t.Cleanup(client.Shutdown)
+	stop := test.NewStop(t)
+	mesh := meshwatcher.NewTestWatcher(&meshconfig.MeshConfig{})
+	bundle := trustbundle.NewTrustBundle(nil, mesh)
+	root, err := os.ReadFile(filepath.Join(env.IstioSrc, "samples/certs/root-cert.pem"))
+	assert.NoError(t, err)
+	assert.NoError(t, bundle.UpdateTrustAnchor(&trustbundle.TrustAnchorUpdate{
+		Source:            trustbundle.SourceMeshConfig,
+		TrustAnchorConfig: trustbundle.TrustAnchorConfig{Certs: []string{string(root)}},
+	}))
+	instance := server.New()
+	mcc := initController(client, stop)
+	services := newMockserviceController()
+	NewMulticluster("publisher", Options{
+		ClusterID: "cluster-1", SystemNamespace: "istio-system", DomainSuffix: DomainSuffix,
+		MeshWatcher: mesh, MeshNetworksWatcher: meshwatcher.NewFixedNetworksWatcher(nil),
+		MeshServiceController: services, WorkloadTrustBundle: bundle,
+	}, nil, nil, "default", false, nil, instance, mcc)
+	assert.NoError(t, mcc.Run(stop))
+	go services.Run(stop)
+	client.RunAndWait(stop)
+	assert.NoError(t, instance.Start(stop))
+	retry.UntilSuccessOrFail(t, func() error {
+		cm, err := client.Kube().CoreV1().ConfigMaps("workloads").Get(context.Background(), "istio-workload-trust-bundle", metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		if cm.Data["trust-bundle.pem"] != strings.Join(bundle.GetAdditionalTrustBundle(), "") {
+			return fmt.Errorf("additional trust was not published without CA distribution")
+		}
+		return nil
+	})
+}
+
+func TestWorkloadTrustBundleSkippedWhenDisabled(t *testing.T) {
+	client := kube.NewFakeClient(&v1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "workloads"}})
+	t.Cleanup(client.Shutdown)
+	stop := test.NewStop(t)
+	mesh := meshwatcher.NewTestWatcher(&meshconfig.MeshConfig{})
+	instance := server.New()
+	mcc := initController(client, stop)
+	services := newMockserviceController()
+	NewMulticluster("publisher", Options{
+		ClusterID: "cluster-1", SystemNamespace: "istio-system", DomainSuffix: DomainSuffix,
+		MeshWatcher: mesh, MeshNetworksWatcher: meshwatcher.NewFixedNetworksWatcher(nil),
+		MeshServiceController: services,
+	}, nil, nil, "default", false, nil, instance, mcc)
+	assert.NoError(t, mcc.Run(stop))
+	go services.Run(stop)
+	client.RunAndWait(stop)
+	assert.NoError(t, instance.Start(stop))
+	time.Sleep(100 * time.Millisecond)
+	if _, err := client.Kube().CoreV1().ConfigMaps("istio-system").Get(context.Background(), "istio-workload-trust-bundle-election", metav1.GetOptions{}); err == nil {
+		t.Fatal("leader election ConfigMap created when multiroot is disabled")
+	}
+	if _, err := client.Kube().CoreV1().ConfigMaps("workloads").Get(context.Background(), "istio-workload-trust-bundle", metav1.GetOptions{}); err == nil {
+		t.Fatal("workload trust bundle ConfigMap created when multiroot is disabled")
+	}
 }

@@ -71,6 +71,7 @@ type TrustBundle struct {
 	sourceConfig       map[Source]TrustAnchorConfig
 	mutex              sync.RWMutex
 	mergedCerts        []string
+	watchers           map[chan struct{}]struct{}
 	updatecb           func()
 	endpointMutex      sync.RWMutex
 	endpoints          []string
@@ -115,6 +116,43 @@ func (tb *TrustBundle) UpdateCb(updatecb func()) {
 	tb.updatecb = updatecb
 }
 
+func (tb *TrustBundle) AddWatcher() (<-chan struct{}, func()) {
+	ch := make(chan struct{}, 1)
+	tb.mutex.Lock()
+	if tb.watchers == nil {
+		tb.watchers = make(map[chan struct{}]struct{})
+	}
+	tb.watchers[ch] = struct{}{}
+	tb.mutex.Unlock()
+	return ch, func() {
+		tb.mutex.Lock()
+		delete(tb.watchers, ch)
+		tb.mutex.Unlock()
+	}
+}
+
+// GetAdditionalTrustBundle excludes roots owned by the workload issuer.
+func (tb *TrustBundle) GetAdditionalTrustBundle() []string {
+	tb.mutex.RLock()
+	defer tb.mutex.RUnlock()
+	certs := sets.New[string]()
+	for _, source := range []Source{SourceMeshConfig, sourceSpiffeEndpoints} {
+		for _, bundle := range tb.sourceConfig[source].Certs {
+			for rest := []byte(bundle); len(rest) > 0; {
+				block, remaining := pem.Decode(rest)
+				if block == nil {
+					break
+				}
+				certs.Insert(string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: block.Bytes})))
+				rest = remaining
+			}
+		}
+	}
+	result := certs.UnsortedList()
+	sort.Strings(result)
+	return result
+}
+
 // GetTrustBundle : Retrieves all the trustAnchors for current Spiffee Trust Domain
 func (tb *TrustBundle) GetTrustBundle() []string {
 	tb.mutex.RLock()
@@ -124,17 +162,48 @@ func (tb *TrustBundle) GetTrustBundle() []string {
 	return trustedCerts
 }
 
+func countPEMBoundaries(data []byte) (begins, ends int) {
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, "-----BEGIN") {
+			begins++
+		} else if strings.HasPrefix(line, "-----END") {
+			ends++
+		}
+	}
+	return begins, ends
+}
+
 func verifyTrustAnchor(trustAnchor string) error {
-	block, _ := pem.Decode([]byte(trustAnchor))
-	if block == nil {
+	rest := []byte(trustAnchor)
+	count := 0
+	for {
+		block, remaining := pem.Decode(rest)
+		if block == nil {
+			begins, ends := countPEMBoundaries(rest)
+			if begins > 0 || ends > 0 {
+				return fmt.Errorf("failed to decode pem certificate")
+			}
+			break
+		}
+		consumed := rest[:len(rest)-len(remaining)]
+		if begins, ends := countPEMBoundaries(consumed); begins != 1 || ends != 1 {
+			return fmt.Errorf("failed to decode pem certificate")
+		}
+		if block.Type != "CERTIFICATE" {
+			return fmt.Errorf("expected PEM CA certificate, got %s", block.Type)
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return fmt.Errorf("failed to parse X.509 certificate: %v", err)
+		}
+		if !cert.IsCA {
+			return fmt.Errorf("certificate is not a CA certificate")
+		}
+		count++
+		rest = remaining
+	}
+	if count == 0 {
 		return fmt.Errorf("failed to decode pem certificate")
-	}
-	cert, err := x509.ParseCertificate(block.Bytes)
-	if err != nil {
-		return fmt.Errorf("failed to parse X.509 certificate: %v", err)
-	}
-	if !cert.IsCA {
-		return fmt.Errorf("certificate is not a CA certificate")
 	}
 	return nil
 }
@@ -192,6 +261,16 @@ func (tb *TrustBundle) UpdateTrustAnchor(anchorConfig *TrustAnchorUpdate) error 
 
 	if tb.updatecb != nil {
 		tb.updatecb()
+	}
+	if anchorConfig.Source == SourceMeshConfig || anchorConfig.Source == sourceSpiffeEndpoints {
+		tb.mutex.RLock()
+		for ch := range tb.watchers {
+			select {
+			case ch <- struct{}{}:
+			default:
+			}
+		}
+		tb.mutex.RUnlock()
 	}
 	return nil
 }

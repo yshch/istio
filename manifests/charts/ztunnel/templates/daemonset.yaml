@@ -194,6 +194,10 @@ spec:
         - name: CRL_PATH
           value: "/var/run/secrets/istio/crl/ca-crl.pem"
         {{- end }}
+        {{- if .Values.workloadTrustBundle.enabled }}
+        - name: WORKLOAD_TRUST_BUNDLE_PATH
+          value: "/var/run/secrets/istio/workload-trust/trust-bundle.pem"
+        {{- end }}
         volumeMounts:
         - mountPath: /var/run/secrets/istio
           name: istiod-ca-cert
@@ -206,6 +210,11 @@ spec:
         {{- if .Values.peerCaCrl.enabled }}
         - mountPath: /var/run/secrets/istio/crl
           name: crl-volume
+          readOnly: true
+        {{- end }}
+        {{- if .Values.workloadTrustBundle.enabled }}
+        - mountPath: /var/run/secrets/istio/workload-trust
+          name: workload-trust-bundle
           readOnly: true
         {{- end }}
         {{- with .Values.volumeMounts }}
@@ -245,6 +254,15 @@ spec:
         configMap:
           name: istio-ca-crl
           optional: true
+      {{- end }}
+      {{- if .Values.workloadTrustBundle.enabled }}
+      - name: workload-trust-bundle
+        configMap:
+          name: istio-workload-trust-bundle
+          optional: true
+          items:
+          - key: trust-bundle.pem
+            path: trust-bundle.pem
       {{- end }}
       {{- with .Values.volumes }}
         {{- toYaml . | nindent 6}}

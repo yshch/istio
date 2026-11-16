@@ -25,6 +25,7 @@ import (
 	"istio.io/api/annotation"
 	"istio.io/istio/pilot/pkg/config/kube/clustertrustbundle"
 	"istio.io/istio/pilot/pkg/config/kube/crdclient"
+	"istio.io/istio/pilot/pkg/config/kube/workloadtrustbundle"
 	"istio.io/istio/pilot/pkg/features"
 	"istio.io/istio/pilot/pkg/keycertbundle"
 	"istio.io/istio/pilot/pkg/leaderelection"
@@ -249,6 +250,22 @@ func (m *Multicluster) initializeCluster(cluster *multicluster.Cluster, kubeCont
 		if !configCluster {
 			shouldLead = m.checkShouldLead(client, options.SystemNamespace, clusterStopCh)
 			log.Infof("should join leader-election for cluster %s: %t", cluster.ID, shouldLead)
+		}
+
+		if m.opts.WorkloadTrustBundle != nil && (shouldLead || configCluster) {
+			m.s.RunComponentAsyncAndWait("workload trust bundle controller", func(_ <-chan struct{}) error {
+				log.Infof("joining leader-election for %s in %s on cluster %s",
+					leaderelection.WorkloadTrustBundleController, options.SystemNamespace, options.ClusterID)
+				leaderelection.NewLeaderElectionMulticluster(options.SystemNamespace, m.serverID,
+					leaderelection.WorkloadTrustBundleController, m.revision, !configCluster, client).
+					AddRunFunction(func(leaderStop <-chan struct{}) {
+						log.Infof("starting workload trust bundle controller for cluster %s", cluster.ID)
+						controller := workloadtrustbundle.NewController(client, m.opts.WorkloadTrustBundle)
+						client.RunAndWait(clusterStopCh)
+						controller.Run(leaderStop)
+					}).Run(clusterStopCh)
+				return nil
+			})
 		}
 
 		if m.distributeCACert && (shouldLead || configCluster) {

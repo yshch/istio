@@ -335,3 +335,85 @@ func TestAddMeshConfigUpdate(t *testing.T) {
 	tb.AddMeshConfigUpdate(&meshconfig.MeshConfig{CaCertificates: []*meshconfig.MeshConfig_CertificateData{}})
 	expectTbCount(t, tb, 0, 3*time.Second, "trustAnchor not updated in bundle after meshConfig cleared")
 }
+
+func TestAdditionalTrustBundle(t *testing.T) {
+	tb := NewTrustBundle(nil, meshwatcher.NewTestWatcher(&meshconfig.MeshConfig{}))
+	callbacks := 0
+	tb.UpdateCb(func() { callbacks++ })
+	changed, remove := tb.AddWatcher()
+	defer remove()
+	if err := tb.UpdateTrustAnchor(&TrustAnchorUpdate{
+		Source: SourceIstioCA, TrustAnchorConfig: TrustAnchorConfig{Certs: []string{rootCACert}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-changed:
+		t.Fatal("issuer source should not notify additional bundle watchers")
+	default:
+	}
+	for _, source := range []Source{SourceMeshConfig, sourceSpiffeEndpoints} {
+		if err := tb.UpdateTrustAnchor(&TrustAnchorUpdate{
+			Source: source, TrustAnchorConfig: TrustAnchorConfig{Certs: []string{rootCACert}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-changed:
+		default:
+			t.Fatalf("publisher was not notified for %v", source)
+		}
+	}
+	if callbacks != 3 {
+		t.Fatalf("PCDS callback called %d times", callbacks)
+	}
+	if got := tb.GetAdditionalTrustBundle(); len(got) != 1 {
+		t.Fatalf("duplicate anchors: %v", got)
+	}
+	for _, source := range []Source{SourceMeshConfig, sourceSpiffeEndpoints} {
+		if err := tb.UpdateTrustAnchor(&TrustAnchorUpdate{Source: source}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(tb.GetAdditionalTrustBundle()) != 0 {
+		t.Fatal("issuer roots included as additional trust")
+	}
+	if len(tb.GetTrustBundle()) != 1 {
+		t.Fatal("issuer trust removed from PCDS")
+	}
+	if err := tb.UpdateTrustAnchor(&TrustAnchorUpdate{
+		Source: SourceMeshConfig, TrustAnchorConfig: TrustAnchorConfig{Certs: []string{rootCACert + nonCaCert}},
+	}); err == nil {
+		t.Fatal("accepted non-CA certificate after a valid CA")
+	}
+	if err := tb.UpdateTrustAnchor(&TrustAnchorUpdate{
+		Source: SourceMeshConfig, TrustAnchorConfig: TrustAnchorConfig{Certs: []string{rootCACert + rootCACert[:len(rootCACert)/2]}},
+	}); err == nil {
+		t.Fatal("accepted truncated certificate after a valid CA")
+	}
+	if err := tb.UpdateTrustAnchor(&TrustAnchorUpdate{
+		Source: SourceMeshConfig, TrustAnchorConfig: TrustAnchorConfig{Certs: []string{rootCACert[:len(rootCACert)/2] + rootCACert}},
+	}); err == nil {
+		t.Fatal("accepted truncated certificate before a valid CA")
+	}
+	if err := tb.UpdateTrustAnchor(&TrustAnchorUpdate{
+		Source: SourceMeshConfig, TrustAnchorConfig: TrustAnchorConfig{Certs: []string{"# Cluster root\n# -----BEGIN CERTIFICATE-----\nSubject: CN=Root\n" + rootCACert + "\n# -----END CERTIFICATE-----\n"}},
+	}); err != nil {
+		t.Fatalf("rejected PEM certificate with comments: %v", err)
+	}
+	if len(tb.GetAdditionalTrustBundle()) != 1 {
+		t.Fatal("commented PEM certificate not extracted")
+	}
+	if err := tb.UpdateTrustAnchor(&TrustAnchorUpdate{
+		Source: SourceMeshConfig, TrustAnchorConfig: TrustAnchorConfig{Certs: []string{rootCACert + intermediateCACert + rootCACert}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(tb.GetAdditionalTrustBundle()) != 2 {
+		t.Fatal("concatenated anchors were not deduplicated")
+	}
+	remove()
+	if len(tb.watchers) != 0 {
+		t.Fatal("watcher was not removed")
+	}
+}

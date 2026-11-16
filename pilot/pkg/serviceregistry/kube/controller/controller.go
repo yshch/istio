@@ -37,6 +37,7 @@ import (
 	"istio.io/istio/pilot/pkg/serviceregistry/provider"
 	labelutil "istio.io/istio/pilot/pkg/serviceregistry/util/label"
 	"istio.io/istio/pilot/pkg/serviceregistry/util/workloadinstances"
+	"istio.io/istio/pilot/pkg/trustbundle"
 	"istio.io/istio/pkg/activenotifier"
 	"istio.io/istio/pkg/cluster"
 	"istio.io/istio/pkg/config"
@@ -117,7 +118,8 @@ var (
 
 // Options stores the configurable attributes of a Controller.
 type Options struct {
-	SystemNamespace string
+	WorkloadTrustBundle *trustbundle.TrustBundle
+	SystemNamespace     string
 
 	// MeshServiceController is a mesh-wide service Controller.
 	MeshServiceController *aggregate.Controller

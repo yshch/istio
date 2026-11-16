@@ -1,0 +1,17 @@
+apiVersion: release-notes/v2
+kind: feature
+area: security
+issue:
+  - 61719
+releaseNotes:
+  - |
+    **Added** publication of additional workload trust anchors from
+    `meshConfig.caCertificates` to ambient ztunnels when `ISTIO_MULTIROOT_MESH`
+    is enabled. With a compatible ztunnel image and the opt-in
+    `workloadTrustBundle.enabled` chart setting, new TLS handshakes use updates
+    without workload certificate renewal or ztunnel restarts. Established
+    connections remain open. Envoy components in ambient mode (such as east-west
+    gateways and waypoints) still require `PROXY_CONFIG_XDS_AGENT: "true"` in
+    `meshConfig.defaultConfig.proxyMetadata`. Clearing `meshConfig.caCertificates`
+    publishes an empty bundle; deleting the ConfigMap preserves the consumer's
+    last valid bundle.
